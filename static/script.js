@@ -5,7 +5,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const upscaleButton = document.getElementById('upscale-button');
     const loadingIndicator = document.getElementById('loading-indicator');
     const resultImageContainer = document.getElementById('result-image-container');
-    const outputDirectoryInput = document.getElementById('output_directory');
 
     // Fetch and apply initial config
     fetch('/config')
@@ -15,7 +14,6 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('resolution_mode').value = config.resolution_mode || 'multiplier';
             document.getElementById('resolution_value').value = config.resolution_value || 2;
             document.getElementById('model_name').value = config.model_name || 'eugenesiow/edsr-base';
-            outputDirectoryInput.placeholder = `Default: ${config.export_path || 'images/output'}`;
         })
         .catch(error => console.error('Error fetching config:', error));
 
@@ -92,7 +90,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const resultDiv = document.createElement('div');
             if (result.output_path) {
                 const filename = result.output_path.split(/[\\/]/).pop();
-                const imageUrl = `${result.output_path}?output_dir=${encodeURIComponent(result.output_dir)}&t=${new Date().getTime()}`;
+                const imageUrl = result.output_path;
 
                 resultDiv.className = 'result-item';
                 resultDiv.innerHTML = `

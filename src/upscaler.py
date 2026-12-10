@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from PIL import Image
 from super_image import ImageLoader
+from torch.nn.functional import interpolate
 
 def load_config():
     """Loads the configuration from config.json."""
@@ -62,16 +63,10 @@ def upscale_image(image_path: Path, model, config: dict) -> Path:
         output_filename = f"{base_filename}_upscaled_{suffix}_{counter}.{export_format}"
         output_path = export_path / output_filename
 
-    if mode == 'fixed' and value:
-        try:
-            # For fixed resolution, we resize after upscaling
-            # This is not ideal but matches the original logic's intent.
-            # A better approach would be a different model or pre-resize.
-            width, height = map(int, str(value).split('x'))
-            preds = preds.resize((width, height), Image.Resampling.LANCZOS)
-            print(f"Resizing to fixed resolution: {width}x{height}")
-        except (ValueError, TypeError):
-            print(f"Warning: Invalid 'fixed' resolution value '{value}'. Ignoring.")
+    if mode == 'fixed':
+        width, height = map(int, str(value).split('x'))
+        preds = interpolate(preds, size=(height, width), mode='bicubic',
+                            align_corners=False, antialias=True).clamp(0, 1)
 
     ImageLoader.save_image(preds, output_path)
     print(f"Successfully saved upscaled image to: {output_path}")

@@ -1,6 +1,7 @@
-from flask import Flask, render_template, request, jsonify, send_from_directory
-import os
-import json
+from flask import Flask, render_template, request, jsonify, send_from_directory, url_for
+import re
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 from pathlib import Path
 from werkzeug.utils import secure_filename
 from src.upscaler import upscale_image as upscale_image_processor, load_config
@@ -43,11 +44,17 @@ def get_config():
     """Provides the initial configuration to the frontend."""
     return jsonify(config)
 
+@app.route('/outputs/<uuid:job_id>/<filename>')
+def job_output(job_id, filename):
+    root = Path(app.config['OUTPUT_FOLDER']).resolve()
+    return send_from_directory(root / str(job_id), filename)
+
+
 @app.route('/outputs/<filename>')
 def uploaded_file(filename):
-    """Serves upscaled images from the output directory."""
-    output_dir = request.args.get('output_dir', app.config['OUTPUT_FOLDER'])
-    return send_from_directory(output_dir, filename)
+    # Keep download links for exports made before job folders were introduced.
+    return send_from_directory(Path(app.config['OUTPUT_FOLDER']).resolve(), filename)
+
 
 @app.route('/upscale', methods=['POST'])
 def upscale():
@@ -60,52 +67,52 @@ def upscale():
         return jsonify({'error': 'No selected files'}), 400
 
     results = []
-    form_data = request.form.to_dict()
-    output_dir = form_data.get('output_directory') or app.config['OUTPUT_FOLDER']
+    form = request.form
+    mode = form.get('resolution_mode', config.get('resolution_mode', 'multiplier'))
+    value = str(form.get('resolution_value', config.get('resolution_value', 2))).strip()
+    export_format = form.get('export_format', config.get('export_format', 'png')).lower()
+    if export_format not in {'png', 'jpg', 'jpeg'}:
+        return jsonify(error='Choose PNG or JPG.'), 400
+    if mode == 'fixed':
+        if not re.fullmatch(r'[1-9][0-9]{0,4}x[1-9][0-9]{0,4}', value):
+            return jsonify(error='Enter the output size as WIDTHxHEIGHT.'), 400
+        width, height = map(int, value.split('x'))
+        if width * height > 32_000_000:
+            return jsonify(error='Choose an output size of at most 32 megapixels.'), 400
+        scale = 2
+    elif mode == 'multiplier' and value in {'2', '3', '4'}:
+        scale = int(value)
+    else:
+        return jsonify(error='Choose an available model scale (2, 3 or 4).'), 400
 
-    if output_dir:
-        output_dir = output_dir.strip('\'"')
+    model_name = form.get('model_name') or config.get('model_name')
+    if not model_name or not re.fullmatch(r'[\w-]+/[\w.-]+', model_name) or '..' in model_name:
+        return jsonify(error='Choose a model using its owner/name identifier.'), 400
 
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-
-    for file in files:
-        if file and file.filename != '':
-            filename = secure_filename(file.filename)
-            upload_path = Path(app.config['UPLOAD_FOLDER']) / filename
-            file.save(upload_path)
-
+    job_id = uuid4()
+    output_dir = Path(app.config['OUTPUT_FOLDER']).resolve() / str(job_id)
+    settings = dict(export_path=output_dir, export_format=export_format,
+                    resolution_mode=mode, resolution_value=value)
+    model = get_model(model_name, scale)
+    with TemporaryDirectory(dir=app.config['UPLOAD_FOLDER']) as staging:
+        for file in files:
+            filename = secure_filename(file.filename or '')
+            if not filename:
+                continue
+            if model is None:
+                results.append(dict(original=filename, error='Failed to load the specified model.'))
+                continue
             try:
-                # This is a bit of a hack to handle the fact that the form value is a string
-                try:
-                    scale = int(form_data.get('resolution_value'))
-                except (ValueError, TypeError):
-                    scale = 2 # default
-
-                model_name = form_data.get('model_name', config.get('model_name'))
-
-                upscale_config = {
-                    'export_path': output_dir,
-                    'export_format': form_data.get('export_format', 'png'),
-                    'resolution_mode': form_data.get('resolution_mode', 'multiplier'),
-                    'resolution_value': form_data.get('resolution_value')
-                }
-
-                model = get_model(model_name, scale)
-                if not model:
-                    results.append({'original': filename, 'error': 'Failed to load the specified model.'})
-                    continue
-
-                output_path = upscale_image_processor(upload_path, model, upscale_config)
-
-                if output_path:
-                    output_filename = os.path.basename(output_path)
-                    results.append({'original': filename, 'output_path': f'/outputs/{output_filename}', 'output_dir': output_dir})
-                else:
-                    results.append({'original': filename, 'error': 'Failed to upscale image.'})
-
-            except Exception as e:
-                print(f"An error occurred during upscaling {filename}: {e}")
-                results.append({'original': filename, 'error': str(e)})
+                upload_path = Path(staging) / filename
+                file.save(upload_path)
+                output_path = upscale_image_processor(upload_path, model, settings)
+                if output_path is None:
+                    raise ValueError('Invalid image')
+                results.append(dict(original=filename, output_path=url_for(
+                    'job_output', job_id=job_id, filename=output_path.name)))
+            except Exception:
+                app.logger.exception('Image processing failed')
+                results.append(dict(original=filename, error='Failed to upscale image.'))
 
     if not results:
         return jsonify({'error': 'No files were processed successfully.'}), 500
@@ -113,4 +120,4 @@ def upscale():
     return jsonify({'results': results})
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=8084, debug=True)
+    app.run(host='0.0.0.0', port=8084)
